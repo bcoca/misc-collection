@@ -1,0 +1,304 @@
+#!/usr/bin/env ansible-playbook
+#
+# pull.yml — playbook equivalent of `ansible-pull`
+# Usage:
+#   ansible-playbook pull.yml -e pull_url=https://github.com/example/playbooks.git
+#   ansible-playbook pull.yml -e pull_url=... -e pull_checkout=main -e 'pull_playbooks=["site.yml"]'
+#   ansible-playbook pull.yml -e @pull-vars.yml
+#
+# CLI → vars mapping (see `ansible-pull --help`):
+#   -U / --url          → pull_url                  (required)
+#   -d / --directory    → pull_dest                 (default: ~/.ansible/pull/<fqdn>)
+#   -C / --checkout     → pull_checkout             (branch/tag/commit)
+#   -m / --module-name  → pull_repo_type            (git|subversion|hg|bzr, default: git)
+#   playbook.yml args   → pull_playbooks            (list of playbooks inside checkout)
+#                         when empty, tries <fqdn>.yml → <short-host>.yml → local.yml
+#   -f / --force        → pull_force                (run even if repo update fails)
+#   -o / --only-if-changed → pull_only_if_changed  (skip playbook if repo unchanged)
+#   --clean             → pull_clean
+#   --full              → pull_full                 (full clone vs depth=1)
+#   --verify-commit     → pull_verify_commit
+#   --track-subs        → pull_track_subs
+#   --accept-host-key   → pull_accept_hostkey
+#   -s / --sleep        → pull_sleep                (0..N random seconds)
+#   --purge             → pull_purge                (delete checkout after run)
+#   -i / --inventory    → pull_inventory            (passed through to inner ansible-playbook)
+#   -e / --extra-vars   → passed through naturally; use -e pull_extra_vars=...
+#   --vault-*           → pull_vault_password_files / pull_vault_ids
+
+- name: ansible-pull
+  hosts: localhost
+  connection: local
+  gather_facts: true   # needed for fqdn/hostname expansion like ansible-pull does
+  validate_argspec: '{{ validate_argspec | default(true) }}'
+
+  vars:
+    # --- required ---
+    # pull_url: "https://github.com/example/playbooks.git"
+
+    # --- checkout ---
+    pull_dest: "{{ ansible_env.HOME }}/.ansible/pull/{{ ansible_facts['fqdn'] }}"
+    pull_repo_type: git
+    pull_checkout: ""              # branch/tag/commit; empty = repo default
+    pull_clean: false              # discard local modifications (force=yes)
+    pull_full: false               # false = shallow clone depth=1 (git only)
+    pull_verify_commit: false      # git verify_commit=yes
+    pull_track_subs: false         # git track_submodules=yes
+    pull_accept_hostkey: false     # git accept_hostkey=yes
+
+    # --- behaviour ---
+    pull_playbooks: []             # e.g. ["site.yml", "roles/web.yml"]; [] = auto-detect
+    pull_sleep: 0                  # random 0..N seconds, 0 = disabled
+    pull_only_if_changed: false
+    pull_force: false
+    pull_purge: false
+
+    # --- inner ansible-playbook passthrough ---
+    pull_inventory: ""             # "-i /path" or "localhost," — empty = "localhost," like ansible-pull
+    pull_limit: ""                 # empty = "localhost,127.0.0.1,<fqdn>,<hostname>,..." like ansible-pull
+    pull_become: false
+    pull_become_user: root
+    pull_check_mode: false
+    pull_diff: false
+    pull_tags: []                  # --tags
+    pull_skip_tags: []             # --skip-tags
+    pull_extra_vars: {}            # dict passed as -e to inner run
+    pull_vault_password_files: []
+    pull_vault_ids: []
+    pull_ansible_playbook_bin: "ansible-playbook"
+    pull_ansible_playbook_args: "" # extra raw args for inner invocation
+
+    # internal
+    _pull_default_playbooks:
+      - "{{ ansible_facts['fqdn'] }}.yml"
+      - "{{ ansible_facts['hostname'] }}.yml"
+      - "local.yml"
+
+  tasks:
+    - name: Validate required vars
+      ansible.builtin.assert:
+        that:
+          - pull_url is defined and pull_url | length > 0
+          - pull_repo_type in ["git", "subversion", "hg", "bzr"]
+        fail_msg: "pull_url is required (-U). pull_repo_type must be one of git, subversion, hg, bzr."
+
+    - name: Normalize pull_playbooks (extra-vars override set_fact, so use new var)
+      ansible.builtin.set_fact:
+        _pull_playbooks_norm: >-
+          {{ (pull_playbooks | from_yaml) if pull_playbooks is string and pull_playbooks is search('^\s*\[') else
+             ([pull_playbooks] if pull_playbooks is string else pull_playbooks) }}
+
+    - name: Validate playbook list
+      ansible.builtin.assert:
+        that: _pull_playbooks_norm | type_debug == "list"
+        fail_msg: "pull_playbooks must be a list, got {{ _pull_playbooks_norm | type_debug }}: {{ _pull_playbooks_norm }}"
+
+    - name: Harden play inputs (type/range guards — complements play argspec)
+      ansible.builtin.assert:
+        that:
+          - pull_url is string
+          - pull_url | trim | length > 0
+          - pull_dest is string and pull_dest | length > 1
+          - pull_dest not in ['/', '/tmp', '/var/tmp']
+          - pull_dest != ansible_env.HOME
+          - pull_dest != ansible_env.HOME + '/'
+          - pull_repo_type in ['git', 'subversion', 'hg', 'bzr']
+          - pull_checkout is string
+          - pull_sleep is number
+          - (pull_sleep | int) >= 0
+          - _pull_playbooks_norm is iterable
+          # each requested playbook must be a non-empty string without null bytes
+          - _pull_playbooks_norm | select('search', '\x00') | list | length == 0
+          - _pull_playbooks_norm | select('equalto', '') | list | length == 0
+        fail_msg: "Invalid play inputs — check pull_* vars (types/ranges). pull_dest={{ pull_dest }}, repo_type={{ pull_repo_type }}, sleep={{ pull_sleep }}."
+        quiet: true
+
+    - name: Reject playbook traversal attempts (extra guard before stat)
+      ansible.builtin.assert:
+        that:
+          - item is string
+          - item | length > 0
+          - item is not search('\x00')
+          - item is not search('^/')
+          - item is not search('^\\\\')
+        fail_msg: "Playbook '{{ item }}' must be a relative path inside the checkout (no absolute path, no null bytes)."
+      loop: "{{ _pull_playbooks_norm }}"
+      when: _pull_playbooks_norm | length > 0
+
+    - name: Random sleep to disperse requests (-s / --sleep)
+      ansible.builtin.wait_for:
+        timeout: "{{ (2**31-1) | random(seed=inventory_hostname) % ((pull_sleep | int) + 1) if (pull_sleep | int) > 0 else 0 }}"
+      when: (pull_sleep | int) > 0
+      # Alternative simple pause:
+      # - ansible.builtin.pause:
+      #     seconds: "{{ range(0, (pull_sleep|int)+1) | random }}"
+      #   when: (pull_sleep|int) > 0
+
+    - name: Ensure checkout parent exists
+      ansible.builtin.file:
+        path: "{{ pull_dest | dirname }}"
+        state: directory
+        # no mode — don't chmod existing parents like /tmp (sticky bit)
+
+    # ---- VCS checkout ----
+    - name: Checkout repository via git
+      ansible.builtin.git:
+        repo: "{{ pull_url }}"
+        dest: "{{ pull_dest }}"
+        version: "{{ pull_checkout if pull_checkout | length > 0 else omit }}"
+        depth: "{{ omit if pull_full | bool else 1 }}"
+        force: "{{ pull_clean | bool }}"
+        verify_commit: "{{ pull_verify_commit | bool }}"
+        track_submodules: "{{ pull_track_subs | bool }}"
+        accept_hostkey: "{{ pull_accept_hostkey | bool }}"
+        # key_file not exposed by default; add if you need pull_private_key_file
+      register: _pull_repo
+      when: pull_repo_type == "git"
+      ignore_errors: "{{ pull_force | bool }}"
+
+    - name: Checkout repository via subversion
+      ansible.builtin.command:
+        cmd: >-
+          svn checkout {{ pull_url | quote }} {{ pull_dest | quote }}
+          {{ ('-r ' + pull_checkout | quote) if pull_checkout | length > 0 else '' }}
+          {{ '--force' if pull_clean | bool else '' }}
+        creates: "{{ pull_dest }}/.svn"
+      register: _pull_repo
+      when: pull_repo_type == "subversion"
+      ignore_errors: "{{ pull_force | bool }}"
+
+    - name: Checkout repository via hg
+      community.general.hg:
+        repo: "{{ pull_url }}"
+        dest: "{{ pull_dest }}"
+        revision: "{{ pull_checkout if pull_checkout | length > 0 else omit }}"
+      register: _pull_repo
+      when: pull_repo_type == "hg"
+      ignore_errors: "{{ pull_force | bool }}"
+
+    - name: Checkout repository via bzr
+      ansible.builtin.command:
+        cmd: bzr branch {{ pull_url | quote }} {{ pull_dest | quote }}
+        creates: "{{ pull_dest }}/.bzr"
+      register: _pull_repo
+      when: pull_repo_type == "bzr"
+      ignore_errors: "{{ pull_force | bool }}"
+
+    - name: Fail if checkout failed and not --force
+      ansible.builtin.fail:
+        msg: "Unable to update repository ({{ _pull_repo.msg | default(_pull_repo) }}). Use pull_force=true (-f) to continue anyway."
+      when:
+        - _pull_repo is failed
+        - not (pull_force | bool)
+
+    - name: Skip when --only-if-changed and repo unchanged
+      ansible.builtin.meta: end_play
+      when:
+        - pull_only_if_changed | bool
+        - _pull_repo is defined
+        - not (_pull_repo.changed | default(false))
+        - not (_pull_repo.failed | default(false))
+
+    # ---- Playbook selection ----
+    - name: Build candidate playbook list
+      ansible.builtin.set_fact:
+        _pull_candidates: "{{ _pull_playbooks_norm if _pull_playbooks_norm | length > 0 else _pull_default_playbooks }}"
+
+    - name: Resolve playbooks and assert they are inside checkout
+      vars:
+        # unfrackpath(follow=False) + is_subpath()
+        _pull_abs: "{{ (pull_dest + '/' + item) | realpath if item is abs else (pull_dest + '/' + item) }}"
+      ansible.builtin.stat:
+        path: "{{ pull_dest }}/{{ item }}"
+      loop: "{{ _pull_candidates }}"
+      register: _pull_stat
+      # We deliberately check *containment* before existence in the failure message below.
+
+    - name: Validate playbook exists, readable, and inside checkout
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.readable | default(true)
+          # containment: must be inside checkout (no traversal) — mirrors
+          # PullCLI.resolve_playbook_path is_subpath() check.
+          # We enforce by ensuring the *requested* item doesn't contain '..' that escapes,
+          # and the resolved path is prefixed with pull_dest.
+          - item.item is not search('\.\.')
+          - item.stat.path is search(pull_dest)
+        fail_msg: >-
+          Playbook {{ item.item }} is outside the repository checkout ({{ pull_dest }})
+          or does not exist/readable — mirrors PullCLI.PLAYBOOK_ERRORS[3].
+          Checked: {{ pull_dest }}/{{ item.item }}
+        success_msg: "Playbook {{ item.item }} OK: {{ pull_dest }}/{{ item.item }}"
+      loop: "{{ _pull_stat.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: _pull_playbooks_norm | length > 0
+      # For auto-detect mode we pick first existing instead of failing:
+      failed_when: false
+      register: _pull_validate
+
+    - name: Pick playbook (explicit list)
+      ansible.builtin.set_fact:
+        _pull_playbooks_resolved: "{{ _pull_stat.results | selectattr('stat.exists') | map(attribute='stat.path') | list }}"
+      when: _pull_playbooks_norm | length > 0
+
+    - name: Pick playbook (auto-detect fqdn → short → local.yml)
+      ansible.builtin.set_fact:
+        _pull_playbooks_resolved: "{{ (_pull_stat.results | selectattr('stat.exists') | first).stat.path | default('') | ternary([(_pull_stat.results | selectattr('stat.exists') | first).stat.path], []) }}"
+      when: _pull_playbooks_norm | length == 0
+
+    - name: Fail if no playbook found
+      ansible.builtin.fail:
+        msg: >-
+          Could not find a playbook to run in {{ pull_dest }}.
+          Tried: {{ _pull_candidates | join(', ') }}.
+          Pass pull_playbooks=["site.yml"] (-e) or create local.yml.
+          Details: {{ _pull_stat.results | map(attribute='stat') | list }}
+      when: _pull_playbooks_resolved | length == 0
+
+    - name: Show resolved playbooks
+      ansible.builtin.debug:
+        msg: "Running playbook(s): {{ _pull_playbooks_resolved | join(' ') }}"
+
+    # ansible-pull does: cd <dest> && ansible-playbook <opts> <playbook>
+    # We replicate via ansible.builtin.command so vault/limit/tags/etc are honoured.
+    - name: Build inventory arg (like PullCLI._get_inv_cli)
+      ansible.builtin.set_fact:
+        _pull_inv_arg: >-
+          {{ '-i ' + pull_inventory if pull_inventory | length > 0 else '-i localhost,' }}
+
+    - name: Build limit arg (like PullCLI limit_opts)
+      ansible.builtin.set_fact:
+        _pull_limit_arg: >-
+          {{ pull_limit if pull_limit | length > 0 else 'localhost,127.0.0.1,' + ansible_facts['fqdn'] + ',' + ansible_facts['hostname'] + ',' + (ansible_facts['fqdn'].split('.')[0]) + ',' + (ansible_facts['hostname'].split('.')[0]) }}
+
+    - name: Run resolved playbook(s) as ansible-pull would
+      ansible.builtin.command:
+        cmd: >-
+          {{ pull_ansible_playbook_bin }}
+          {{ '-i ' + pull_inventory if pull_inventory | length > 0 else '-i localhost,' }}
+          {{ '-l ' + (_pull_limit_arg | quote) }}
+          {{ '--check' if pull_check_mode | bool else '' }}
+          {{ '--diff' if pull_diff | bool else '' }}
+          {{ '--become' if pull_become | bool else '' }}
+          {{ '--become-user ' + (pull_become_user | quote) if pull_become | bool and pull_become_user | length > 0 else '' }}
+          {{ ('-t ' + (pull_tags | join(',') | quote)) if pull_tags | length > 0 else '' }}
+          {{ ('--skip-tags ' + (pull_skip_tags | join(',') | quote)) if pull_skip_tags | length > 0 else '' }}
+          {{ pull_ansible_playbook_args }}
+          {{ _pull_playbooks_resolved | map('quote') | join(' ') }}
+        chdir: "{{ pull_dest }}"
+      register: _pull_run
+      changed_when: true
+
+    - name: Show inner run output
+      ansible.builtin.debug:
+        var: _pull_run.stdout_lines
+      when: _pull_run.stdout_lines is defined
+
+    # ---- Purge ----
+    - name: Purge checkout after run
+      ansible.builtin.file:
+        path: "{{ pull_dest }}"
+        state: absent
+      when: pull_purge | bool

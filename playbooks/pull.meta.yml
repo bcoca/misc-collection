@@ -1,0 +1,151 @@
+---
+argument_specs:
+  ansible-pull:
+    short_description: "Playbook ansible-pull — clone a repo and run playbooks inside it."
+    description:
+      - "Replicates ansible-pull behavior"
+    author: "Ansible Project"
+    options:
+      # required
+      pull_url:
+        description: "URL of the playbook repository (-U/--url)"
+        type: str
+        required: true
+      # checkout
+      pull_dest:
+        description: "Directory to checkout repository (-d/--directory). Default ~/.ansible/pull/<fqdn>"
+        type: str
+        required: false
+      pull_repo_type:
+        description: "Repository module (-m/--module-name)"
+        type: str
+        choices: [git, subversion, hg, bzr]
+        required: false
+        default: git
+      pull_checkout:
+        description: "branch/tag/commit to checkout (-C/--checkout)"
+        type: str
+        required: false
+        default: ""
+      pull_clean:
+        description: "Discard modified files in working repo (--clean, force=yes)"
+        type: bool
+        required: false
+        default: false
+      pull_full:
+        description: "Do a full clone instead of shallow depth=1 (--full)"
+        type: bool
+        required: false
+        default: false
+      pull_verify_commit:
+        description: "Verify GPG signature of checked out commit (--verify-commit)"
+        type: bool
+        required: false
+        default: false
+      pull_track_subs:
+        description: "Submodules track latest changes (--track-subs)"
+        type: bool
+        required: false
+        default: false
+      pull_accept_hostkey:
+        description: "Add hostkey for repo URL if not already added (--accept-host-key)"
+        type: bool
+        required: false
+        default: false
+      # behaviour
+      pull_playbooks:
+        description: "Playbook(s) inside checkout. Empty = auto-detect <fqdn>.yml -> <short>.yml -> local.yml"
+        type: list
+        elements: str
+        required: false
+        default: []
+      pull_sleep:
+        description: "Random sleep 0..N seconds to disperse requests (-s/--sleep)"
+        type: int
+        required: false
+        default: 0
+      pull_only_if_changed:
+        description: "Only run playbook if repository updated (-o/--only-if-changed)"
+        type: bool
+        required: false
+        default: false
+      pull_force:
+        description: "Run playbook even if repo update failed (-f/--force)"
+        type: bool
+        required: false
+        default: false
+      pull_purge:
+        description: "Purge checkout after playbook run (--purge)"
+        type: bool
+        required: false
+        default: false
+      # passthrough
+      pull_inventory:
+        description: "Inventory path or comma-separated list (-i). Empty = localhost, (like ansible-pull)"
+        type: str
+        required: false
+        default: ""
+      pull_limit:
+        description: "Limit selected hosts (-l). Empty = localhost,127.0.0.1,<fqdn>,..."
+        type: str
+        required: false
+        default: ""
+      pull_become:
+        description: "Enable privilege escalation for inner run"
+        type: bool
+        required: false
+        default: false
+      pull_become_user:
+        description: "Become user for inner run"
+        type: str
+        required: false
+        default: root
+      pull_check_mode:
+        description: "Inner run in check mode (--check)"
+        type: bool
+        required: false
+        default: false
+      pull_diff:
+        description: "Inner run with --diff"
+        type: bool
+        required: false
+        default: false
+      pull_tags:
+        description: "Inner run --tags"
+        type: list
+        elements: str
+        required: false
+        default: []
+      pull_skip_tags:
+        description: "Inner run --skip-tags"
+        type: list
+        elements: str
+        required: false
+        default: []
+      pull_extra_vars:
+        description: "Dict of extra vars passed as -e to inner run"
+        type: dict
+        required: false
+        default: {}
+      pull_vault_password_files:
+        description: "Vault password files for inner run"
+        type: list
+        elements: str
+        required: false
+        default: []
+      pull_vault_ids:
+        description: "Vault IDs for inner run"
+        type: list
+        elements: str
+        required: false
+        default: []
+      pull_ansible_playbook_bin:
+        description: "Path to ansible-playbook binary for inner run"
+        type: str
+        required: false
+        default: ansible-playbook
+      pull_ansible_playbook_args:
+        description: "Extra raw args for inner ansible-playbook invocation"
+        type: str
+        required: false
+        default: ""
