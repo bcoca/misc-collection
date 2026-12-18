@@ -98,10 +98,9 @@
         that:
           - pull_url is string
           - pull_url | trim | length > 0
-          - pull_dest is string and pull_dest | length > 1
-          - pull_dest not in ['/', '/tmp', '/var/tmp']
-          - pull_dest != ansible_env.HOME
-          - pull_dest != ansible_env.HOME + '/'
+          - pull_dest is string
+          - pull_dest | trim | length > 0
+          - pull_dest not in ['/', '/tmp', '/var/tmp', ansible_env['HOME'], ansible_env['HOME'] + /]
           - pull_repo_type in ['git', 'subversion', 'hg', 'bzr']
           - pull_checkout is string
           - pull_sleep is number
