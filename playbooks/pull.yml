@@ -37,7 +37,7 @@
     # pull_url: "https://github.com/example/playbooks.git"
 
     # --- checkout ---
-    pull_dest: "{{ ansible_env.HOME }}/.ansible/pull/{{ ansible_facts['fqdn'] }}"
+    pull_dest: "{{ ansible_facts['env']['HOME'] }}/.ansible/pull/{{ ansible_facts['fqdn'] }}"
     pull_repo_type: git
     pull_checkout: ""              # branch/tag/commit; empty = repo default
     pull_clean: false              # discard local modifications (force=yes)
@@ -100,7 +100,7 @@
           - pull_url | trim | length > 0
           - pull_dest is string
           - pull_dest | trim | length > 0
-          - pull_dest not in ['/', '/tmp', '/var/tmp', ansible_env['HOME'], ansible_env['HOME'] + /]
+          - pull_dest not in ['/', '/tmp', '/var/tmp', ansible_facts['env']['HOME'], ansible_facts['env']['HOME'] + /]
           - pull_repo_type in ['git', 'subversion', 'hg', 'bzr']
           - pull_checkout is string
           - pull_sleep is number
